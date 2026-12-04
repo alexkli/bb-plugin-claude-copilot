@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-claude-copilot",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "Run threads with the Claude Code harness on your GitHub Copilot subscription, including any model Copilot offers.",
   "keywords": [
     "bb-plugin",
@@ -11,7 +11,10 @@
     "provider"
   ],
   "license": "MIT",
-  "author": "Alexander Klimetschek",
+  "author": {
+    "name": "Alexander Klimetschek",
+    "url": "https://github.com/alexkli"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/alexkli/bb-plugin-claude-copilot.git"
