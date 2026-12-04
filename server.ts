@@ -204,6 +204,11 @@ const copilotUsageSchema = z.object({
 });
 type CopilotUsage = z.infer<typeof copilotUsageSchema>;
 
+/** The provider usage panel's heading for the signed-in account ("GitHub octocat"); null shows the plugin name. */
+function githubLabel(login: string | undefined): string | null {
+  return login ? `GitHub ${login}` : null;
+}
+
 function capitalized(value: string): string {
   return `${value[0]?.toUpperCase() ?? ""}${value.slice(1)}`;
 }
@@ -414,7 +419,7 @@ export default async function plugin(bb: BbPluginApi) {
         return {
           accountKey: cached.usage.login ?? null,
           observedAt: cached.observedAt,
-          usage: { status: "ok", ...meta, planLabel: plan, windows: usageWindows(cached.usage) },
+          usage: { status: "ok", ...meta, accountEmail: githubLabel(cached.usage.login), planLabel: plan, windows: usageWindows(cached.usage) },
         };
       },
     },
