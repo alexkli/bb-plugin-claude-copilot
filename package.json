@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-claude-copilot",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Run threads with the Claude Code harness on your GitHub Copilot subscription, including any model Copilot offers.",
   "keywords": [
     "bb-plugin",
@@ -36,6 +36,14 @@
         "id": "claude-copilot",
         "displayName": "Claude Code (Copilot)"
       }
+    ]
+  },
+  "bbMarketplace": {
+    "category": "agents-and-providers",
+    "screenshots": [
+      "./docs/models.png",
+      "./docs/settings.png",
+      "./docs/usage.png"
     ]
   },
   "scripts": {
