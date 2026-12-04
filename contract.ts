@@ -84,7 +84,7 @@ export type SessionUsage = z.infer<typeof sessionUsageSchema>;
 export const claudeSessionIdSchema = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
 
 export const sessionCreditsSchema = z.discriminatedUnion("status", [
-  /** Not a Claude Code (Copilot) thread: show nothing. */
+  /** Not a Claude Code on GitHub Copilot thread: show nothing. */
   z.object({ status: z.literal("unsupported") }),
   /** No Claude Code session yet (thread not started). */
   z.object({ status: z.literal("pending") }),

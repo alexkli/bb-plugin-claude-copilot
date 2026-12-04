@@ -1,5 +1,5 @@
 // Frontend of bb-plugin-claude-copilot:
-// - provider icon for "Claude Code (Copilot)": the Claude mark and the
+// - provider icon for "Claude Code on GitHub Copilot": the Claude mark and the
 //   GitHub Copilot glyph, both in Claude orange, at equal size on a diagonal, Claude on top; keep in
 //   sync with icons/claude-copilot.svg
 // - settings section: GitHub sign-in and copilot-api status first, then the

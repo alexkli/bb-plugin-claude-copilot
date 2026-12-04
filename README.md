@@ -1,20 +1,20 @@
 # bb-plugin-claude-copilot
 
-**Claude Code (Copilot)** as its own bb provider: Claude Code running against
+**Claude Code on GitHub Copilot** as its own bb provider: Claude Code running against
 GitHub Copilot through an embedded
 [copilot-api](https://github.com/caozhiyuan/copilot-api). It sits next to bb's
 normal Claude Code provider, which keeps using your Anthropic login.
 
 ## Screenshots
 
-**Claude Code (Copilot)** in the model picker, with GPT, Gemini and other
+**Claude Code on GitHub Copilot** in the model picker, with GPT, Gemini and other
 Copilot models next to the Claude models:
 
-![Model picker for Claude Code (Copilot) listing Gemini and GPT models](docs/models.png)
+![Model picker for Claude Code on GitHub Copilot listing Gemini and GPT models](docs/models.png)
 
 Settings: GitHub sign-in, copilot-api state and model mapping.
 
-![Claude Copilot provider settings with GitHub account, copilot-api status and model dropdowns](docs/settings.png)
+![Claude Code on GitHub Copilot settings with GitHub account, copilot-api status and model dropdowns](docs/settings.png)
 
 The **Copilot usage** page: copilot-api's token usage dashboard inside bb.
 
@@ -62,8 +62,7 @@ The **Copilot usage** page: copilot-api's token usage dashboard inside bb.
   `[1m]` tells Claude Code the window is large; `CLAUDE_CODE_AUTO_COMPACT_WINDOW`
   is set to the smallest input limit among those models so it compacts
   before Copilot rejects a request.
-- **Idle stop.** copilot-api stops after 30 idle minutes with no Claude Code
-  (Copilot) activity; the next turn starts it again through the env resolver.
+- **Idle stop.** copilot-api stops after 30 idle minutes with no Claude Code on GitHub Copilot activity; the next turn starts it again through the env resolver.
 - **Prompt on sandbox escape.** Optional setting (off by default) that passes
   `permissions.ask: ["Bash(dangerouslyDisableSandbox:true)"]` via SDK flag
   settings when the Claude Code sandbox is active, so Approve for me mode
@@ -76,12 +75,12 @@ The **Copilot usage** page: copilot-api's token usage dashboard inside bb.
 - **Icon.** The Claude mark and the GitHub Copilot glyph at equal size on a
   diagonal, Claude on top, both in Claude orange (`app.tsx`; `icons/claude-copilot.svg`
   is the monochrome fallback, `icons/claude-copilot-color.svg` and the 256 px
-  `icons/claude-copilot.png` the colored one for the marketplace). The Claude Copilot ACP provider plugin uses
+  `icons/claude-copilot.png` the colored one for the marketplace). The Claude Code on GitHub Copilot (ACP) plugin uses
   the same mark in monochrome, so the two are easy to tell apart.
 
 ## In bb
 
-- **Settings → Claude Copilot**: owned by the plugin (not bb's declarative
+- **Settings → Claude Code on GitHub Copilot**: owned by the plugin (not bb's declarative
   form) so it can be ordered and use live data, grouped into four boxes:
   **GitHub Copilot** (device-code sign-in, account and copilot-api start /
   stop / restart, plus a collapsed-by-default `copilot-api config.json` editor
@@ -103,7 +102,7 @@ The **Copilot usage** page: copilot-api's token usage dashboard inside bb.
 - **Copilot credits under the prompt**: the Copilot AI credits the thread's
   Claude Code session has used so far, as copilot-api recorded them (keyed by
   Claude Code's session id), next to bb's context-window control. Only on
-  Claude Code (Copilot) threads. Click it for the breakdown: requests, tokens in and out, and credits per
+  Claude Code on GitHub Copilot threads. Click it for the breakdown: requests, tokens in and out, and credits per
   model. While a window shows it, the plugin checks the session's usage every
   5 seconds and updates the value when it changes; the window itself doesn't
   poll. bb has no plugin slot in that row yet, so the plugin moves its own

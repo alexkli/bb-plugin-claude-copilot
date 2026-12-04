@@ -1,6 +1,6 @@
 // Server side of bb-plugin-claude-copilot.
 //
-// Registers "Claude Code (Copilot)" by running bb's Claude Code provider plugin
+// Registers "Claude Code on GitHub Copilot" by running bb's Claude Code provider plugin
 // (vendor/provider-claude-code, copied verbatim from bb; see vendor/UPSTREAM
 // and scripts/sync-upstream.sh) against a lightly rewritten plugin API, so an
 // upstream sync is a folder replace:
@@ -35,7 +35,7 @@ import { SettingsStore } from "./settings.js";
 import upstream from "./vendor/provider-claude-code/server";
 
 const PROVIDER_ID = "claude-copilot";
-const PROVIDER_NAME = "Claude Code (Copilot)";
+const PROVIDER_NAME = "Claude Code on GitHub Copilot";
 const OWN_INSTANCE_ID = "plugin";
 
 /** This plugin's root: the nearest folder up from the bundle with our package.json. */
@@ -72,8 +72,8 @@ function rewriteDeclaration(declaration: ProviderDeclaration, settings: Settings
     icon: "./icons/claude-copilot.svg",
     strings: {
       ...strings,
-      signInHint: "Sign in to GitHub Copilot in the Claude Copilot plugin settings, or run `bb claude-copilot login`.",
-      expiredHint: "Your GitHub Copilot sign-in expired. Sign in again in the Claude Copilot plugin settings.",
+      signInHint: "Sign in to GitHub Copilot in the Claude Code on GitHub Copilot plugin settings, or run `bb claude-copilot login`.",
+      expiredHint: "Your GitHub Copilot sign-in expired. Sign in again in the Claude Code on GitHub Copilot plugin settings.",
       installUrl: "https://claude.com/claude-code",
     },
     // Claude Code's usage check reads the claude.ai subscription, which is not
@@ -420,7 +420,7 @@ export default async function plugin(bb: BbPluginApi) {
     },
     {
       experimental_discoverable: true,
-      experimental_description: "Publishes the GitHub Copilot premium-request quota for Claude Code (Copilot).",
+      experimental_description: "Publishes the GitHub Copilot premium-request quota for Claude Code on GitHub Copilot.",
     },
   );
 
@@ -550,8 +550,8 @@ export default async function plugin(bb: BbPluginApi) {
     if (!status.running) {
       return c.text(
         status.signedIn
-          ? "copilot-api did not start; see the Claude Copilot plugin settings."
-          : "Sign in to GitHub Copilot in the Claude Copilot plugin settings first.",
+          ? "copilot-api did not start; see the Claude Code on GitHub Copilot plugin settings."
+          : "Sign in to GitHub Copilot in the Claude Code on GitHub Copilot plugin settings first.",
         503,
       );
     }
@@ -626,7 +626,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.cli.register({
     name: "claude-copilot",
-    summary: "Manage the Claude Code (Copilot) provider's embedded copilot-api",
+    summary: "Manage the Claude Code on GitHub Copilot provider's embedded copilot-api",
     commands: [
       { name: "status", summary: "Show copilot-api state", usage: "bb claude-copilot status" },
       { name: "login", summary: "Sign in to GitHub Copilot", usage: "bb claude-copilot login" },

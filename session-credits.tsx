@@ -1,8 +1,8 @@
 // Composer indicator: Copilot AI credits the thread's Claude Code session has
 // used so far, as copilot-api recorded them. Shown under the prompt next to
 // bb's context-window control when that footer is found, otherwise as a
-// regular composer action. Only on Claude Code (Copilot) threads. The same
-// component is in the Claude Copilot ACP provider plugin.
+// regular composer action. Only on Claude Code on GitHub Copilot threads. The same
+// component is in the Claude Code on GitHub Copilot (ACP) plugin.
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { experimental_useRpcQuery, useComposer } from "@get-bb/plugin-sdk/app";
