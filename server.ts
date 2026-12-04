@@ -244,7 +244,8 @@ function usageWindows(usage: CopilotUsage): z.infer<typeof usageWindow>[] {
     {
       kind: "custom",
       id: "premium",
-      label: "Premium",
+      // GitHub calls the quota "AI credits" on token-based billing
+      label: premium.token_based_billing ? "AI credits" : "Premium",
       usedPercent: Math.round(used * 10) / 10,
       resetsAt: usage.quota_reset_date_utc ?? null,
       model: null,
