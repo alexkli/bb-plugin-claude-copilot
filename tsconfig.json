@@ -41,6 +41,7 @@
     "vendor/provider-claude-code/src"
   ],
   "exclude": [
-    "vendor/provider-claude-code/src/**/*.test.ts"
+    "vendor/provider-claude-code/src/**/*.test.ts",
+    "vendor/provider-claude-code/src/**/*.test.tsx"
   ]
 }

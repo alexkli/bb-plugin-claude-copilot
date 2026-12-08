@@ -16,7 +16,7 @@ The plugin runs its own copy of copilot-api (https://github.com/caozhiyuan/copil
 
 - A GitHub Copilot subscription. Model availability and premium-request use follow your Copilot plan.
 - Claude Code, with `claude` on PATH
-- bb 0.49 or later
+- bb 0.51 or later
 
 ## Based on bb's Claude Code provider
 
