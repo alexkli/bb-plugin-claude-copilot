@@ -598,7 +598,7 @@ export default async function plugin(bb: BbPluginApi) {
           const running = await bb.sdk.threads.listRunning();
           let active = false;
           if (running.length > 0) {
-            const list = (await bb.sdk.threads.list({ threadIds: running.map((t) => t.id).slice(0, 200) })) as unknown;
+            const list = (await bb.sdk.threads.list({ threadIds: running.map((t) => t.id).slice(0, 200), limit: 200 })) as unknown;
             const threads = (Array.isArray(list) ? list : ((list as { threads?: unknown[] }).threads ?? [])) as {
               providerId?: string;
             }[];
