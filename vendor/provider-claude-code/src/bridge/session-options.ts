@@ -31,7 +31,6 @@ export interface BuildSessionOptionsArgs {
   disable1MContext: boolean;
   artifactsEnabled: boolean;
   sandboxEnabled: boolean;
-  promptOnSandboxEscape?: boolean;
   memoryEnabled?: boolean;
 }
 
@@ -81,15 +80,11 @@ export function toSdkEffort(
 }
 
 function buildFlagSettings(params: BuildSessionOptionsArgs): Settings {
-  const sandbox = buildWorkspaceWriteSandbox(params);
   return {
     autoMemoryEnabled: params.memoryEnabled ?? true,
     enableWorkflows: params.workflowsEnabled,
     ultracode: params.reasoningLevel === "ultracode",
     fastMode: params.serviceTier === "fast",
-    ...(params.promptOnSandboxEscape && sandbox?.enabled
-      ? { permissions: { ask: ["Bash(dangerouslyDisableSandbox:true)"] } }
-      : {}),
   };
 }
 
@@ -168,6 +163,14 @@ export function buildWorkspaceWriteSandbox(
 
 const CLAUDE_WINDOWS_EXECUTABLE_NAME = "claude.exe";
 
+function isExistingDirectory(candidatePath: string): boolean {
+  try {
+    return statSync(candidatePath).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 function isExecutableFile(candidatePath: string): boolean {
   try {
     accessSync(candidatePath, constants.X_OK);
@@ -242,7 +245,7 @@ export function buildSessionOptions(
   const model = params.model;
   const sandbox = buildWorkspaceWriteSandbox(params);
   const additionalDirectories = isWorkspaceWriteSession(params)
-    ? (params.additionalWorkspaceWriteRoots ?? [])
+    ? (params.additionalWorkspaceWriteRoots ?? []).filter(isExistingDirectory)
     : [];
   const pathToClaudeCodeExecutable = resolveClaudeCodeExecutable({ env });
   const flagSettings = buildFlagSettings(params);
