@@ -1,4 +1,4 @@
 repository: https://github.com/get-bb/bb
 path: plugins/provider-claude-code
-tag: desktop-v0.50.1
-commit: a08e116566d1785bc04578a866df8a0359157dd4
+tag: desktop-v0.51.0
+commit: 2f766f523f448b2e2167a5cf8370448e1ab93406
