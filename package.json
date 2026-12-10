@@ -1,7 +1,7 @@
 {
   "name": "bb-plugin-claude-copilot",
-  "version": "1.2.0",
-  "description": "Run threads with the Claude Code harness on your GitHub Copilot subscription, including any model Copilot offers.",
+  "version": "1.2.1",
+  "description": "Run threads with the Claude Code harness on your GitHub Copilot subscription, including any model Copilot offers, plus models from other Anthropic- or OpenAI-compatible endpoints.",
   "keywords": [
     "bb-plugin",
     "claude-code",
@@ -26,7 +26,7 @@
   },
   "bb": {
     "name": "Claude Code on GitHub Copilot",
-    "description": "Run threads with the Claude Code harness on your GitHub Copilot subscription, including any model Copilot offers.",
+    "description": "Run threads with the Claude Code harness on your GitHub Copilot subscription, including any model Copilot offers, plus models from other Anthropic- or OpenAI-compatible endpoints.",
     "branding": {
       "icon": "./icons/claude-copilot.svg"
     },
