@@ -24,12 +24,14 @@ export const loginStatusSchema = z.object({
 });
 export type LoginStatus = z.infer<typeof loginStatusSchema>;
 
-/** A Copilot chat model as the catalog and settings use it. */
+/** A Copilot (or copilot-api third-party provider) chat model as the catalog and settings use it. */
 export const copilotModelSchema = z.object({
   /** Model id Claude Code sends (copilot-api convention: my-claude- prefix, [1m] suffix). */
   id: z.string().min(1),
-  /** Copilot's own model id. */
+  /** Copilot's own model id; `<provider>/<model>` for a copilot-api third-party provider. */
   upstreamId: z.string().min(1),
+  /** copilot-api third-party provider (config.json `providers`), null for GitHub Copilot. */
+  provider: z.string().nullable().default(null),
   displayName: z.string().min(1),
   vendor: z.string().nullable(),
   contextWindow: z.number().int().nullable(),

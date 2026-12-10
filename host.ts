@@ -27,18 +27,16 @@ import { addGatewayKey, readGateway, withGatewayKey } from "./gateway-key.js";
 import { extractPsEnvTail, parseCopilotApiProcess, parsePsPidLines, snapshotDatabase, type RunningCopilotApi } from "./instances.js";
 import {
   catalogFileSchema,
-  copilotModelSchema,
-  REASONING_LEVELS,
   type ApiResponse,
   type CatalogFile,
   type CopilotModel,
   type Instance,
   type LoginStatus,
   type ProxyStatus,
-  type ReasoningLevel,
   type SessionUsage,
 } from "./contract.js";
 import { hostContract } from "./host-contract.js";
+import { adjustCatalog, providerModelsFromConfig, toCopilotModels, type ProviderModels } from "./copilot-models.js";
 
 // ---------------------------------------------------------------------------
 // Provider bridge: upstream's, with this provider's model catalog.
@@ -68,81 +66,6 @@ function catalogFile(): CatalogFile {
   }
   cachedCatalog = { value, at: Date.now() };
   return value;
-}
-
-const EFFORT_DESCRIPTIONS: Record<ReasoningLevel, string> = {
-  low: "Low reasoning effort",
-  medium: "Medium reasoning effort",
-  high: "High reasoning effort",
-  xhigh: "Extra high reasoning effort",
-  max: "Maximum reasoning effort",
-};
-
-function formatTokens(tokens: number): string {
-  return tokens >= 1_000_000 ? `${Math.round(tokens / 100_000) / 10}M` : `${Math.round(tokens / 1000)}K`;
-}
-
-function catalogEntry(model: CopilotModel, catalog: CatalogFile): Record<string, unknown> {
-  const efforts = model.reasoningEfforts;
-  const defaultEffort = efforts.includes(catalog.defaultReasoning)
-    ? catalog.defaultReasoning
-    : efforts.includes("medium")
-      ? "medium"
-      : (efforts[0] ?? "low"); // bb requires a value; upstream uses "low" for models without efforts
-  const description = [
-    model.displayName,
-    model.vendor,
-    model.contextWindow ? `${formatTokens(model.contextWindow)} context` : null,
-    "via GitHub Copilot",
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  return {
-    id: model.id,
-    model: model.id,
-    displayName: model.displayName,
-    description,
-    reasoningDiscovery: "known",
-    supportedReasoningEfforts: efforts.map((effort) => ({ reasoningEffort: effort, description: EFFORT_DESCRIPTIONS[effort] })),
-    defaultReasoningEffort: defaultEffort,
-    isDefault: false,
-  };
-}
-
-function isCatalogEntry(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && "isDefault" in value && "supportedReasoningEfforts" in value;
-}
-
-/** Strip copilot-api's Claude compatibility prefix/suffix to compare model ids. */
-function baseModelId(id: string): string {
-  return id.replace(/\[1m\]$/i, "").replace(/(^|\/)my-claude-/, "$1");
-}
-
-function adjustCatalog(value: unknown, catalog: CatalogFile, key: string | null): void {
-  if (Array.isArray(value)) {
-    if (key === "models" && value.some(isCatalogEntry)) {
-      const known = new Set(value.filter(isCatalogEntry).map((m) => baseModelId(String(m.id))));
-      for (const model of catalog.models) {
-        if (!known.has(baseModelId(model.id))) value.push(catalogEntry(model, catalog));
-      }
-      if (value.some((m) => isCatalogEntry(m) && m.id === catalog.defaultModel)) {
-        for (const m of value) if (isCatalogEntry(m)) m.isDefault = m.id === catalog.defaultModel;
-      }
-    }
-    for (const item of value) adjustCatalog(item, catalog, null);
-    return;
-  }
-  if (!value || typeof value !== "object") return;
-  const record = value as Record<string, unknown>;
-  const supported = record.supportedReasoningEfforts;
-  if (
-    typeof record.defaultReasoningEffort === "string" &&
-    Array.isArray(supported) &&
-    supported.some((s) => (s as { reasoningEffort?: unknown })?.reasoningEffort === catalog.defaultReasoning)
-  ) {
-    record.defaultReasoningEffort = catalog.defaultReasoning;
-  }
-  for (const [childKey, child] of Object.entries(record)) adjustCatalog(child, catalog, childKey);
 }
 
 function rewriteLine(line: string): string {
@@ -328,9 +251,11 @@ function findClaude(): string | null {
 }
 
 async function healthy(state: ProxyState): Promise<boolean> {
+  // A local admin route: /v1/models would also wait for every third-party
+  // provider's model list and could miss the timeout.
   try {
-    const res = await fetch(`http://127.0.0.1:${state.port}/v1/models`, {
-      headers: { authorization: `Bearer ${state.apiKey}` },
+    const res = await fetch(`http://127.0.0.1:${state.port}/admin/config/model-mappings`, {
+      headers: { "x-api-key": state.adminKey },
       signal: AbortSignal.timeout(1500),
     });
     return res.ok;
@@ -368,45 +293,8 @@ const MODELS_FILE = "copilot-models.json";
 const MODELS_MAX_AGE_MS = 10 * 60_000;
 type ModelsCache = { fetchedAt: number; models: CopilotModel[] };
 
-/** Copilot chat models from copilot-api's /v1/models, in Claude Code's id convention. */
-function toCopilotModels(body: unknown): CopilotModel[] {
-  const data = (body as { data?: unknown[] } | null)?.data;
-  if (!Array.isArray(data)) return [];
-  const models: CopilotModel[] = [];
-  for (const raw of data) {
-    if (!raw || typeof raw !== "object") continue;
-    const m = raw as Record<string, unknown>;
-    const caps = (m.capabilities ?? {}) as Record<string, unknown>;
-    const upstreamId = typeof m.id === "string" ? m.id : null;
-    if (!upstreamId || upstreamId.includes("/")) continue; // provider-prefixed (image) models
-    if ((caps.type ?? m.type) !== "chat" && caps.type !== "chat") continue;
-    if (m.model_picker_enabled === false) continue;
-    if (!Array.isArray(m.supported_endpoints) || m.supported_endpoints.length === 0) continue;
-    const contextWindow = typeof m.context_window === "number" ? m.context_window : null;
-    const inputLimit = typeof m.input_limit === "number" ? m.input_limit : null;
-    const vendor = typeof m.vendor === "string" ? m.vendor : null;
-    const anthropic = vendor === "Anthropic" || upstreamId.startsWith("claude-");
-    // copilot-api's Claude Code convention: non-Claude names get a my-claude-
-    // prefix (copilot-api strips it again) and [1m] tells Claude Code the
-    // window is 1M; we add it only when the model really has 1M. Claude models
-    // keep their plain ids, like the entries Claude Code lists itself.
-    const id = anthropic
-      ? upstreamId
-      : `my-claude-${upstreamId}${contextWindow !== null && contextWindow >= 1_000_000 ? "[1m]" : ""}`;
-    const name = typeof m.display_name === "string" ? m.display_name : typeof m.name === "string" ? m.name : upstreamId;
-    const efforts = Array.isArray(m.reasoning_efforts) ? m.reasoning_efforts : [];
-    const parsed = copilotModelSchema.safeParse({
-      id,
-      upstreamId,
-      displayName: name.replace(/\s*\(github-copilot\)$/i, ""),
-      vendor,
-      contextWindow,
-      inputLimit,
-      reasoningEfforts: REASONING_LEVELS.filter((level) => efforts.includes(level)),
-    });
-    if (parsed.success) models.push(parsed.data);
-  }
-  return models;
+async function readProviderModels(dataDir: string): Promise<ProviderModels> {
+  return providerModelsFromConfig(await readJson<Record<string, unknown>>(join(dataDir, "copilot-api", "config.json")));
 }
 
 async function readModelsCache(dataDir: string): Promise<ModelsCache | null> {
@@ -423,7 +311,7 @@ async function refreshModels(dataDir: string, state: ProxyState, force = false):
       signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) return cached?.models ?? [];
-    const models = toCopilotModels(await res.json());
+    const models = toCopilotModels(await res.json(), await readProviderModels(dataDir));
     if (models.length > 0) await writeFile(join(dataDir, MODELS_FILE), JSON.stringify({ fetchedAt: Date.now(), models }));
     return models.length > 0 ? models : (cached?.models ?? []);
   } catch {
@@ -434,6 +322,13 @@ async function refreshModels(dataDir: string, state: ProxyState, force = false):
 async function writeCatalog(dataDir: string, defaults: Pick<CatalogFile, "defaultModel" | "defaultReasoning">, models: CopilotModel[]) {
   const catalog: CatalogFile = { ...defaults, models };
   await writeFile(join(dataDir, CATALOG_FILE), JSON.stringify(catalog));
+}
+
+/** Refetch the model list now and put it in the catalog, keeping its defaults. */
+async function refreshCatalog(dataDir: string, state: ProxyState): Promise<void> {
+  const models = await refreshModels(dataDir, state, true);
+  const catalog = catalogFileSchema.safeParse(await readJson(join(dataDir, CATALOG_FILE)));
+  if (catalog.success) await writeCatalog(dataDir, catalog.data, models);
 }
 
 async function ensureProxy(
@@ -573,6 +468,7 @@ async function setConfig(json: string, context: ExperimentalHostRpcContext): Pro
       headers: { "x-api-key": state.adminKey },
       signal: AbortSignal.timeout(30_000),
     });
+    if (res.ok) await refreshCatalog(context.experimental_paths.dataDir, state); // pick up provider changes
     return res.ok
       ? { reloaded: true, message: "Saved and reloaded." }
       : { reloaded: false, message: `Saved, but reload failed (HTTP ${res.status}): ${(await res.text()).slice(0, 300)}` };

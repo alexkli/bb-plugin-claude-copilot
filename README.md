@@ -57,6 +57,12 @@ The **Copilot usage** page: copilot-api's token usage dashboard inside bb.
   naming, with `[1m]` for models with a 1M context window), and the
   configured default model and reasoning level are preselected. The list is
   cached from copilot-api's `/v1/models` (`copilot-models.json`).
+- **Other model providers.** Chat models of the third-party providers in
+  copilot-api's `config.json` are added too, as `<provider>/my-claude-<model>`
+  (see [Other model providers](#other-model-providers)). Saving `config.json`
+  in the settings reloads copilot-api and refreshes the list. The health check
+  uses a local admin route, so a slow provider `/models` can't make the proxy
+  look down.
 - **1M context.** Claude models get 1M through bb's normal Claude Code
   handling (the "Disable 1M context" option turns it off). For other models
   `[1m]` tells Claude Code the window is large; `CLAUDE_CODE_AUTO_COMPACT_WINDOW`
@@ -115,6 +121,49 @@ The **Copilot usage** page: copilot-api's token usage dashboard inside bb.
   reset date; the expanded row shows used / entitled AI credits in dollars,
   1 credit = $0.01). Background polls never start an idle copilot-api; they show
   the last value.
+
+## Other model providers
+
+copilot-api can route to other model APIs besides GitHub Copilot: any
+Anthropic Messages, OpenAI Chat Completions or OpenAI Responses endpoint, such
+as a company LiteLLM gateway. Add the provider to copilot-api's `config.json`
+in **Settings → Claude Code on GitHub Copilot → GitHub Copilot → copilot-api
+config.json** and save. Its models then show up in the model picker next to
+the Copilot models, with "via <provider>" in their description; Claude Code and
+the rest of the provider work as with Copilot models.
+
+```json
+{
+  "providers": {
+    "gateway": {
+      "type": "anthropic",
+      "baseUrl": "https://llm-gateway.example.com",
+      "authType": "authorization",
+      "apiKey": "<key>",
+      "models": { "Qwen/Qwen3-Coder": {} }
+    }
+  }
+}
+```
+
+- `type`: prefer `anthropic` when the endpoint serves `/v1/messages` (LiteLLM
+  does): Claude Code's requests pass through without translation, and
+  streaming comes from the endpoint itself. `openai-compatible` translates to
+  `/v1/chat/completions`.
+- `baseUrl`: without `/v1`; copilot-api adds `/v1/messages`, `/v1/models`, ...
+- `authType`: `authorization` sends `Authorization: Bearer <key>`; the default
+  for `anthropic` is `x-api-key`.
+- `models`: the models to show. Without it, every chat model the provider's
+  `/v1/models` lists is shown, which can include models the key may not use.
+  Embedding and image models are never shown.
+
+The key stays in this plugin's copilot-api home
+(`~/.bb/plugins/claude-copilot/host-data/copilot-api/config.json`), which only
+your user can read. Models with a 1M context window get `[1m]`; others compact
+at Claude Code's default window. An endpoint that answers streaming requests
+with plain JSON still works, but Claude Code then sends each request twice
+(stream, then non-streaming fallback), so prefer an endpoint that streams.
+See copilot-api's configuration reference for all provider options.
 
 ## Commands
 
