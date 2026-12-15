@@ -596,10 +596,13 @@ async function applyPermissionSettings(
       ? params.additionalWorkspaceWriteRoots
       : [];
   const sandboxEnabled = params.sandboxEnabled ?? construction.sandboxEnabled;
+  const promptOnSandboxEscape =
+    params.promptOnSandboxEscape ?? construction.promptOnSandboxEscape ?? false;
   if (
     attachment.approvedPlanPermissionMode === params.permissionMode &&
     construction.permissionScope === params.permissionScope &&
     construction.sandboxEnabled === sandboxEnabled &&
+    (construction.promptOnSandboxEscape ?? false) === promptOnSandboxEscape &&
     isDeepStrictEqual(
       construction.additionalWorkspaceWriteRoots ?? [],
       writeRoots,
@@ -621,6 +624,7 @@ async function applyPermissionSettings(
     permissionScope: params.permissionScope,
     additionalWorkspaceWriteRoots: writeRoots,
     sandboxEnabled,
+    promptOnSandboxEscape,
   };
   const rebuilt = buildSessionOptions(
     {
@@ -630,8 +634,18 @@ async function applyPermissionSettings(
     },
     attachment.sessionOptions.env ?? {},
   );
+  const hadSandboxEscapeAsk =
+    (construction.promptOnSandboxEscape ?? false) &&
+    construction.sandboxEnabled;
+  const wantSandboxEscapeAsk =
+    promptOnSandboxEscape && rebuilt.sandbox?.enabled === true;
   const permissions = {
     additionalDirectories: [...(rebuilt.additionalDirectories ?? [])],
+    ...(wantSandboxEscapeAsk
+      ? { ask: ["Bash(dangerouslyDisableSandbox:true)"] }
+      : hadSandboxEscapeAsk
+        ? { ask: [] }
+        : {}),
   };
   const permissionSettings = {
     ...(rebuilt.sandbox ? { sandbox: rebuilt.sandbox } : {}),
@@ -1149,6 +1163,7 @@ function toSessionConstructionConfig(
       permissionScope: params.permissionScope,
       plugins: params.plugins,
       sandboxEnabled: params.sandboxEnabled,
+      promptOnSandboxEscape: params.promptOnSandboxEscape ?? false,
     },
   };
 }

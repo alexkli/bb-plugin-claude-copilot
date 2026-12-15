@@ -24,8 +24,10 @@ The **Copilot usage** page: copilot-api's token usage dashboard inside bb.
 
 - **bb's Claude Code provider, vendored.** `vendor/provider-claude-code` is
   bb's built-in Claude Code provider (`plugins/provider-claude-code` in
-  [get-bb/bb](https://github.com/get-bb/bb), MIT), copied verbatim at a bb
-  release; `vendor/UPSTREAM` names the tag and commit. bb maintains that
+  [get-bb/bb](https://github.com/get-bb/bb), MIT), copied at a bb
+  release; `vendor/UPSTREAM` names the tag and commit. Its only local edits
+  are in `patches/provider-claude-code.patch` (Prompt on sandbox escape),
+  which `scripts/sync-upstream.sh` re-applies on every sync. bb maintains that
   plugin as forkable, so this plugin uses only public packages and a bb
   update can't break it. `server.ts` runs the upstream plugin with a wrapped
   plugin API instead of patching it: the provider is registered as
@@ -73,9 +75,10 @@ The **Copilot usage** page: copilot-api's token usage dashboard inside bb.
   `permissions.ask: ["Bash(dangerouslyDisableSandbox:true)"]` via SDK flag
   settings when the Claude Code sandbox is active, so Approve for me mode
   prompts you instead of letting Claude Code's auto-mode classifier approve
-  unsandboxed retries. Plumbed through `vendor/provider-claude-code`
+  unsandboxed retries. The rule also survives mid-thread permission changes
+  and Claude restarts. Plumbed through `vendor/provider-claude-code`
   (`session-params.ts`, `bridge/commands.ts`, `bridge/session-options.ts`,
-  `bridge/bridge.ts`).
+  `bridge/bridge.ts`) by `patches/provider-claude-code.patch`.
 - **Plan mode** and the rest of Claude Code's bb features come from the
   vendored declaration and bridge.
 - **Icon.** The Claude mark and the GitHub Copilot glyph at equal size on a
@@ -178,18 +181,33 @@ bb claude-copilot stop     Stop copilot-api
 ## Staying in sync with bb
 
 `scripts/sync-upstream.sh <tag>` replaces `vendor/` with bb's provider at a
-release tag, e.g. `scripts/sync-upstream.sh desktop-v0.49.0`. Then:
+release tag, e.g. `scripts/sync-upstream.sh desktop-v0.49.0`, and re-applies
+`patches/provider-claude-code.patch`. If parts of the patch no longer fit, it
+applies the rest, leaves `.rej` files next to the affected files and exits
+with code 3: port those hunks by hand, then run
+`scripts/sync-upstream.sh --save-patch` and delete the `.rej` files.
+
+After any change to `vendor/` itself, run `scripts/sync-upstream.sh
+--save-patch` to rewrite the patch as `vendor/` against the pristine upstream
+at `vendor/UPSTREAM`'s tag (it fetches that tag). `test/vendor-patch.test.ts`
+fails when `vendor/` no longer contains the patch, and
+`test/sandbox-escape.test.ts` when the sandbox-escape ask rule no longer
+survives a mid-thread permission change and the restart after it (a patch
+can still apply while upstream code around it has changed).
+
+Then:
 
 ```sh
 npm install
 npm run typecheck
-npm test        # upstream's own tests
+npm test        # upstream's own tests plus this plugin's
 bb plugin build
 ```
 
 The GitHub workflow `.github/workflows/sync-upstream.yml` does this every week
 for the newest `desktop-v*` release and opens a pull request when the provider
-changed. Review upstream's diff before merging, in particular changes to
+changed; the pull request says whether the patch applied and, if not, which
+files to port. Review upstream's diff before merging, in particular changes to
 `server.ts` and `src/host.ts`, and keep `package.json`'s dependency ranges in
 step with upstream's. Permission and security fixes should be merged promptly.
 
