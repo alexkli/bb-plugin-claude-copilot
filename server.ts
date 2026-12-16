@@ -30,6 +30,7 @@ import {
   type SettingsView,
 } from "./contract.js";
 import { hostContract } from "./host-contract.js";
+import { providerEnvEntries, type EnvEntry } from "./provider-env.js";
 import { DASHBOARD_PATHS, SHIM, VIEWER_CSP } from "./dashboard.js";
 import { SettingsStore } from "./settings.js";
 import upstream from "./vendor/provider-claude-code/server";
@@ -256,6 +257,9 @@ function usageWindows(usage: CopilotUsage): z.infer<typeof usageWindow>[] {
 
 // ---------------------------------------------------------------------------
 
+/** How long a thread's env resolution waits for copilot-api to start (bb allows 5 s in all). */
+const ENSURE_WAIT_MS = 2500;
+
 /** How often a watched thread's credits are read again (only while a window shows them). */
 const CREDITS_POLL_MS = 5000;
 
@@ -313,52 +317,56 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   // -- Thread environment ----------------------------------------------------
+  //
+  // bb gives the resolver 5 s and, past that, starts Claude Code without any of
+  // these entries (so off Copilot). It therefore never waits on copilot-api's
+  // start or on the network: the port and model list come from files on the
+  // host (envInfo), cached here per machine and refreshed behind each call. A
+  // thread's resolution starts copilot-api and gives it a moment to listen;
+  // Claude Code retries a refused connection if it needs longer. Probes without
+  // a thread (model catalog, health) neither start copilot-api nor count as
+  // activity for idle stop. The bridge falls back to the last entries saved on
+  // the host (provider-env.ts) if bb still sends none.
 
-  bb.providers.experimental_contributeEnv(PROVIDER_ID, async ({ hostId }) => {
-    const status = await ensure(hostId);
-    const s = settings.copilot();
-    const list = await models(hostId).catch(() => [] as CopilotModel[]);
-    // [1m] models: compact before the smallest real input limit among them.
-    // Claude Code caps this at each model's own window, so 200K models keep theirs.
-    const oneM = list.filter((m) => m.id.endsWith("[1m]") && m.inputLimit !== null).map((m) => m.inputLimit as number);
-    const entries = [
-      { name: "ANTHROPIC_BASE_URL", value: `http://127.0.0.1:${status.port}`, reason: "Route Claude Code through the plugin's copilot-api" },
-      // no ANTHROPIC_AUTH_TOKEN: bb records contributed values in each thread's
-      // events, so the provider bridge adds the gateway key on the host
-      // (gateway-key.ts)
-      { name: "ANTHROPIC_MODEL", value: s.defaultModel, reason: "Default model (plugin setting)" },
-      { name: "ANTHROPIC_DEFAULT_OPUS_MODEL", value: s.opusModel, reason: "Copilot model for Opus (plugin setting)" },
-      { name: "ANTHROPIC_DEFAULT_SONNET_MODEL", value: s.sonnetModel, reason: "Copilot model for Sonnet (plugin setting)" },
-      { name: "ANTHROPIC_DEFAULT_HAIKU_MODEL", value: s.haikuModel, reason: "Copilot model for Haiku and background tasks (plugin setting)" },
-      { name: "CLAUDE_CODE_USE_BEDROCK", value: "0", reason: "Use the Anthropic API shape" },
-      { name: "CLAUDE_CODE_AUTO_MODE_SERVER", value: "0", reason: "copilot-api has no auto-mode endpoint" },
-      { name: "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", value: "1", reason: "No Anthropic endpoints besides the model (copilot-api)" },
-      { name: "DISABLE_NON_ESSENTIAL_MODEL_CALLS", value: "1", reason: "Save Copilot requests" },
-      { name: "DISABLE_TELEMETRY", value: "1", reason: "No Anthropic telemetry for Copilot sessions" },
-      { name: "DISABLE_ERROR_REPORTING", value: "1", reason: "No Anthropic error reporting for Copilot sessions" },
-      { name: "DISABLE_FEEDBACK_COMMAND", value: "1", reason: "Feedback goes to Anthropic" },
-      { name: "CLAUDE_CODE_ATTRIBUTION_HEADER", value: "0", reason: "Keeps the system prompt stable for prompt caching (copilot-api guide)" },
-      { name: "CLAUDE_COPILOT_SESSION", value: "1", reason: "Lets the statusline detect Copilot mode" },
-    ];
-    if (oneM.length > 0) {
-      entries.push({
-        name: "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
-        value: String(Math.min(...oneM)),
-        reason: "Compact 1M Copilot models before their real input limit",
-      });
+  type EnvInfo = { port: number; signedIn: boolean; claudePath: string | null; models: CopilotModel[] };
+  const envInfoCache = new Map<string, EnvInfo>();
+  async function envInfo(hostId: string): Promise<EnvInfo> {
+    const fresh = host.call("envInfo", {}, { hostId }).then((info) => {
+      envInfoCache.set(hostId, info);
+      return info;
+    });
+    const cached = envInfoCache.get(hostId);
+    if (!cached) return await fresh;
+    fresh.catch(() => {});
+    return cached;
+  }
+
+  const savedEnv = new Map<string, string>();
+  function saveProviderEnv(hostId: string, entries: EnvEntry[]): void {
+    const json = JSON.stringify(entries);
+    if (savedEnv.get(hostId) === json) return;
+    savedEnv.set(hostId, json);
+    host.call("saveProviderEnv", { entries }, { hostId }).catch(() => savedEnv.delete(hostId));
+  }
+
+  bb.providers.experimental_contributeEnv(PROVIDER_ID, async ({ hostId, threadId }) => {
+    const info = envInfo(hostId);
+    info.catch(() => {}); // awaited below; not unhandled while we wait
+    if (threadId !== null) {
+      const started = ensure(hostId).catch(() => null);
+      await Promise.race([started, new Promise((r) => setTimeout(r, ENSURE_WAIT_MS))]);
     }
-    if (status.claudePath) {
-      entries.push({ name: "BB_CLAUDE_CODE_EXECUTABLE", value: status.claudePath, reason: "Plain claude, not a machine-wide wrapper" });
-    }
+    const { port, claudePath, models } = await info;
+    const entries = providerEnvEntries({ port, claudePath, models, settings: settings.copilot() });
+    saveProviderEnv(hostId, entries);
     return entries;
   });
 
-  bb.providers.experimental_contributeEnvHealth(PROVIDER_ID, async ({ hostId }) => {
-    const status = await ensure(hostId);
-    return status.running
+  bb.providers.experimental_contributeEnvHealth(PROVIDER_ID, async ({ hostId }) =>
+    (await envInfo(hostId)).signedIn
       ? { label: "GitHub Copilot", statusMessage: "Signed in through the plugin's copilot-api." }
-      : null;
-  });
+      : null,
+  );
 
   // -- Copilot account / usage -------------------------------------------------
 

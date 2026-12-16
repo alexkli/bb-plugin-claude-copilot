@@ -71,7 +71,9 @@ The **Copilot usage** page: copilot-api's token usage dashboard inside bb.
   `[1m]` tells Claude Code the window is large; `CLAUDE_CODE_AUTO_COMPACT_WINDOW`
   is set to the smallest input limit among those models so it compacts
   before Copilot rejects a request.
-- **Idle stop.** copilot-api stops after 30 idle minutes with no Claude Code on GitHub Copilot activity; the next turn starts it again through the env resolver.
+- **Idle stop.** copilot-api stops after 30 idle minutes with no Claude Code on GitHub Copilot activity; the next turn starts it again through the env resolver. bb's model-catalog and health probes neither start it nor count as activity.
+- **Fast env resolver, with a host-side fallback.** bb allows a provider's env resolver 5 s and, past that, starts Claude Code without the plugin's variables (so off Copilot). The resolver reads the port and model list from files on the host, waits at most 2.5 s for copilot-api to start (Claude Code retries a refused connection), and never fetches `/v1/models` (that waits for every third-party provider, such as a VPN-only one while offline; model refreshes run in the background with a 2-minute backoff after a failure). It also saves its entries to `host-data/provider-env.json`, and the provider bridge fills them into any command bb sends without `ANTHROPIC_BASE_URL` (`provider-env.ts`).
+- **Log rotation.** `host-data/copilot-api.log` moves to `copilot-api.log.1` when it is over 10 MB at copilot-api's start.
 - **Prompt on sandbox escape.** Optional setting (off by default) that passes
   `permissions.ask: ["Bash(dangerouslyDisableSandbox:true)"]` via SDK flag
   settings when the Claude Code sandbox is active, so Approve for me mode

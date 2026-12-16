@@ -23,6 +23,26 @@ export const hostContract = defineRpcContract({
     output: proxyStatusSchema,
   },
   proxyStatus: { input: z.object({}).strict(), output: proxyStatusSchema },
+  /**
+   * What the provider environment needs, from files only (no health check, no
+   * start, no network), so the env resolver stays well inside bb's 5 s limit.
+   */
+  envInfo: {
+    input: z.object({}).strict(),
+    output: z.object({
+      port: z.number().int(),
+      signedIn: z.boolean(),
+      claudePath: z.string().nullable(),
+      models: z.array(copilotModelSchema),
+    }),
+  },
+  /** Save the provider environment for the bridge's fallback (provider-env.ts). */
+  saveProviderEnv: {
+    input: z
+      .object({ entries: z.array(z.object({ name: z.string().min(1).max(200), value: z.string().max(4096), reason: z.string().max(500) })).max(100) })
+      .strict(),
+    output: z.object({ saved: z.boolean() }),
+  },
   stopProxy: { input: z.object({}).strict(), output: z.object({ stopped: z.boolean() }) },
   startLogin: { input: pluginDirInput, output: loginStatusSchema },
   loginStatus: { input: z.object({}).strict(), output: loginStatusSchema },

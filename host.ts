@@ -9,7 +9,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { appendFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, sep } from "node:path";
@@ -24,6 +24,7 @@ import {
 } from "@get-bb/plugin-sdk/provider-bridge";
 import upstreamHost, { experimental_providerBridge as upstreamBridge } from "./vendor/provider-claude-code/src/host";
 import { addGatewayKey, readGateway, withGatewayKey } from "./gateway-key.js";
+import { PROVIDER_ENV_FILE, readFallbackEnv, withProviderEnv, type EnvEntry } from "./provider-env.js";
 import { extractPsEnvTail, parseCopilotApiProcess, parsePsPidLines, snapshotDatabase, type RunningCopilotApi } from "./instances.js";
 import {
   catalogFileSchema,
@@ -124,7 +125,11 @@ export const experimental_providerBridge = experimental_defineProviderBridge({
     const dir = hostDataDir();
     const gateway = dir === null || !line.includes('"envVars"') ? null : readGateway(dir);
     addGatewayKey(process.env, gateway);
-    upstreamBridge.handleLine(withGatewayKey(line, gateway));
+    // bb sends no provider environment when the server's resolver timed out;
+    // without this, Claude Code would run on its own login instead of Copilot
+    const filled = dir === null || gateway === null ? { line, filled: false } : withProviderEnv(line, readFallbackEnv(dir, gateway));
+    if (filled.filled) process.stderr.write("claude-copilot: bb sent no provider environment; using the saved Copilot environment\n");
+    upstreamBridge.handleLine(withGatewayKey(filled.line, gateway));
   },
 });
 
@@ -301,20 +306,42 @@ async function readModelsCache(dataDir: string): Promise<ModelsCache | null> {
   return await readJson<ModelsCache>(join(dataDir, MODELS_FILE));
 }
 
-/** Refresh the model cache from a running copilot-api when it is stale (or forced). */
+/**
+ * After a failed refresh, wait this long before the next try: /v1/models waits
+ * for every third-party provider's list (up to 15 s each in copilot-api), so an
+ * unreachable one (say, a VPN-only endpoint while offline) must not make every
+ * call wait again.
+ */
+const MODELS_RETRY_MS = 2 * 60_000;
+let modelsInFlight: Promise<CopilotModel[]> | null = null;
+let modelsFailedAt = 0;
+
+/** Refresh the model cache from a running copilot-api when it is stale (or forced); one at a time. */
 async function refreshModels(dataDir: string, state: ProxyState, force = false): Promise<CopilotModel[]> {
   const cached = await readModelsCache(dataDir);
   if (!force && cached && Date.now() - cached.fetchedAt < MODELS_MAX_AGE_MS) return cached.models;
+  if (!force && Date.now() - modelsFailedAt < MODELS_RETRY_MS) return cached?.models ?? [];
+  modelsInFlight ??= fetchModels(dataDir, state, cached).finally(() => (modelsInFlight = null));
+  return await modelsInFlight;
+}
+
+async function fetchModels(dataDir: string, state: ProxyState, cached: ModelsCache | null): Promise<CopilotModel[]> {
   try {
     const res = await fetch(`http://127.0.0.1:${state.port}/v1/models`, {
       headers: { authorization: `Bearer ${state.apiKey}` },
-      signal: AbortSignal.timeout(10_000),
+      // past copilot-api's own 15 s per provider, so a slow one still yields Copilot's list
+      signal: AbortSignal.timeout(20_000),
     });
-    if (!res.ok) return cached?.models ?? [];
-    const models = toCopilotModels(await res.json(), await readProviderModels(dataDir));
-    if (models.length > 0) await writeFile(join(dataDir, MODELS_FILE), JSON.stringify({ fetchedAt: Date.now(), models }));
-    return models.length > 0 ? models : (cached?.models ?? []);
+    const models = res.ok ? toCopilotModels(await res.json(), await readProviderModels(dataDir)) : [];
+    if (models.length === 0) {
+      modelsFailedAt = Date.now();
+      return cached?.models ?? [];
+    }
+    modelsFailedAt = 0;
+    await writeFile(join(dataDir, MODELS_FILE), JSON.stringify({ fetchedAt: Date.now(), models }));
+    return models;
   } catch {
+    modelsFailedAt = Date.now();
     return cached?.models ?? [];
   }
 }
@@ -350,6 +377,7 @@ async function ensureProxy(
   if (await healthy(state)) return afterStart(); // e.g. survived a worker restart
 
   const log = join(dataDir, "copilot-api.log");
+  await rotateLog(log);
   lastError = null;
   const proc = spawn(process.execPath, [copilotApiMain(pluginDir), "start", "--host", "127.0.0.1", "--port", String(state.port)], {
     env: copilotEnv(home),
@@ -379,12 +407,48 @@ async function ensureProxy(
   return (await healthy(state)) ? afterStart() : statusFor(home, state, false);
 }
 
-/** Models for settings dropdowns: refreshed when copilot-api runs, else the cache. */
+/** Models for settings dropdowns: the cache (refreshed in the background when copilot-api runs). */
 async function listModels(context: ExperimentalHostRpcContext): Promise<CopilotModel[]> {
   const dataDir = context.experimental_paths.dataDir;
   const { state } = await prepareHome(dataDir);
-  if (await healthy(state)) return await refreshModels(dataDir, state);
-  return (await readModelsCache(dataDir))?.models ?? [];
+  const cached = (await readModelsCache(dataDir))?.models ?? [];
+  if (!(await healthy(state))) return cached;
+  const refresh = refreshModels(dataDir, state);
+  if (cached.length > 0) {
+    void refresh.catch(() => {});
+    return cached;
+  }
+  return await refresh;
+}
+
+/** What the provider environment needs, from files only: no health check, no start, no network. */
+async function envInfo(context: ExperimentalHostRpcContext) {
+  const dataDir = context.experimental_paths.dataDir;
+  const { home, state } = await prepareHome(dataDir);
+  return {
+    port: state.port,
+    signedIn: isSignedIn(home),
+    claudePath: findClaude(),
+    models: (await readModelsCache(dataDir))?.models ?? [],
+  };
+}
+
+async function saveProviderEnv(entries: EnvEntry[], context: ExperimentalHostRpcContext): Promise<boolean> {
+  const file = join(context.experimental_paths.dataDir, PROVIDER_ENV_FILE);
+  const json = JSON.stringify({ savedAt: Date.now(), entries });
+  await writeFile(`${file}.tmp`, json);
+  await rename(`${file}.tmp`, file);
+  return true;
+}
+
+/** copilot-api logs every request; keep one older file next to the current one. */
+const LOG_MAX_BYTES = 10 * 1024 * 1024;
+async function rotateLog(log: string): Promise<void> {
+  try {
+    if ((await stat(log)).size > LOG_MAX_BYTES) await rename(log, `${log}.1`);
+  } catch {
+    // no log yet
+  }
 }
 
 async function proxyStatus(context: ExperimentalHostRpcContext): Promise<ProxyStatus> {
@@ -759,6 +823,8 @@ export default experimental_defineHostEntry({
     listInstances: async (_input, context) => ({ instances: await listInstances(context.experimental_paths.dataDir) }),
     instanceUsage: ({ pluginDir, instanceId: id, path }, context) => instanceUsage(pluginDir, id, path, context),
     proxyStatus: (_input, context) => proxyStatus(context),
+    envInfo: (_input, context) => envInfo(context),
+    saveProviderEnv: async ({ entries }, context) => ({ saved: await saveProviderEnv(entries, context) }),
     stopProxy: async (_input, context) => ({ stopped: await stopProxy(context.experimental_paths.dataDir) }),
     startLogin: ({ pluginDir }, context) => startLogin(pluginDir, context),
     loginStatus: async () => login,
