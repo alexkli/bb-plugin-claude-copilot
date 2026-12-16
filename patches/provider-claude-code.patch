@@ -1,8 +1,147 @@
+diff --git a/vendor/provider-claude-code/src/bridge/__tests__/bridge.test.ts b/vendor/provider-claude-code/src/bridge/__tests__/bridge.test.ts
+index 1eb5e94..7690676 100644
+--- a/vendor/provider-claude-code/src/bridge/__tests__/bridge.test.ts
++++ b/vendor/provider-claude-code/src/bridge/__tests__/bridge.test.ts
+@@ -50,6 +50,26 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
+   tool: vi.fn((_name, _desc, _schema, handler) => handler),
+ }));
+ 
++// thread/resume checks that Claude Code still has the transcript; these tests
++// resume ids without one on disk, so it counts as present unless the test adds
++// the id to missingTranscripts.
++const { missingTranscripts } = vi.hoisted(() => ({
++  missingTranscripts: new Set<string>(),
++}));
++
++vi.mock("../session-fork.js", async (importOriginal) => {
++  const actual = await importOriginal<typeof import("../session-fork.js")>();
++  return {
++    ...actual,
++    readClaudeResumeState: async (configDirectory: string, sessionId: string) =>
++      missingTranscripts.has(sessionId)
++        ? null
++        : ((await actual.readClaudeResumeState(configDirectory, sessionId)) ?? {
++            forkBoundary: null,
++          }),
++  };
++});
++
+ import { handleLine } from "../bridge.js";
+ import { buildSessionOptions } from "../session-options.js";
+ import {
+@@ -6726,6 +6746,89 @@ describe("bridge", () => {
+     }
+   });
+ 
++  it("starts a new Claude session when Claude Code deleted the transcript to resume", async () => {
++    const bridge = createBridgeJsonRpcTestHarness(handleLine);
++    queryMock.mockImplementation(() => createControlledClaudeQuery());
++    const threadId = "thread-deleted-transcript";
++    const providerThreadId = "deleted-provider-thread";
++    missingTranscripts.add(providerThreadId);
++
++    try {
++      bridge.sendRequest(1, "thread/resume", {
++        threadId,
++        cwd: "/tmp/worktree",
++        instructionMode: "append",
++        providerThreadId,
++        options: {
++          permissionMode: "accept-edits",
++          permissionScope: "workspace",
++          approvalReviewer: "user",
++          permissionEscalation: "ask",
++          instructions: "test",
++          providerOptions: { workflowsEnabled: false },
++        },
++      });
++      const resumeResponse = await bridge.waitForResponse(1);
++
++      expect(getProviderThreadIdFromResult(resumeResponse)).toBe(
++        providerThreadId,
++      );
++      const options = getLatestQueryOptions();
++      expect(options).not.toHaveProperty("resume");
++      expect(options).toMatchObject({ sessionId: providerThreadId });
++      expect(
++        bridge.messages.find(
++          (message) => message.method === "session/replaced",
++        ),
++      ).toMatchObject({
++        params: {
++          threadId,
++          providerThreadId,
++          contextLost: true,
++          showRuntimeNote: true,
++        },
++      });
++
++      const call = getLatestQueryCall();
++      bridge.sendRequest(
++        2,
++        "turn/start",
++        canonicalTurnParams({
++          threadId,
++          providerThreadId,
++          input: [{ type: "text", text: "Reply READY", mentions: [] }],
++        }),
++      );
++      const firstPrompt = await readNextPromptText(call);
++      expect(firstPrompt).toContain("bb thread log --self --all");
++      expect(firstPrompt).toMatch(/\n\nReply READY$/);
++      await bridge.waitForResponse(2);
++
++      bridge.sendRequest(
++        3,
++        "turn/start",
++        canonicalTurnParams({
++          threadId,
++          providerThreadId,
++          input: [{ type: "text", text: "And again", mentions: [] }],
++        }),
++      );
++      expect(await readNextPromptText(call)).toBe("And again");
++      await bridge.waitForResponse(3);
++
++      bridge.sendRequest(4, "thread/stop", {
++        threadId,
++        providerThreadId,
++        intent: "interrupt",
++        activeTurnId: null,
++      });
++      await bridge.waitForResponse(4);
++    } finally {
++      missingTranscripts.delete(providerThreadId);
++      bridge.restore();
++    }
++  });
++
+   it("holds thread stop open until the Claude SDK stream closes", async () => {
+     const bridge = createBridgeJsonRpcTestHarness(handleLine);
+     const queries: ControlledClaudeQuery[] = [];
 diff --git a/vendor/provider-claude-code/src/bridge/bridge.ts b/vendor/provider-claude-code/src/bridge/bridge.ts
-index ebc1c65..14f7a4f 100644
+index ebc1c65..1abf340 100644
 --- a/vendor/provider-claude-code/src/bridge/bridge.ts
 +++ b/vendor/provider-claude-code/src/bridge/bridge.ts
-@@ -596,10 +596,13 @@ async function applyPermissionSettings(
+@@ -77,6 +77,7 @@ import {
+   claudeConfigDirectory,
+   forkClaudeSession,
+   readClaudeForkBoundary,
++  readClaudeResumeState,
+ } from "./session-fork.js";
+ import {
+   createClaudeCodeBridgeModelListMemo,
+@@ -312,6 +313,9 @@ interface ThreadAttachment {
+   liveSettings: ClaudeLiveSessionSettings;
+   approvedPlanPermissionMode: ClaudePermissionMode;
+   forkBoundary: string | null;
++  // set when Claude Code deleted the transcript this thread resumed: the next
++  // prompt tells Claude where to read the earlier conversation
++  lostContextHintPending?: boolean;
+   providerThreadId?: string;
+   publishedProviderCommands: string | null;
+   mcpServersNeedingSignIn: Set<string>;
+@@ -596,10 +600,13 @@ async function applyPermissionSettings(
        ? params.additionalWorkspaceWriteRoots
        : [];
    const sandboxEnabled = params.sandboxEnabled ?? construction.sandboxEnabled;
@@ -16,7 +155,7 @@ index ebc1c65..14f7a4f 100644
      isDeepStrictEqual(
        construction.additionalWorkspaceWriteRoots ?? [],
        writeRoots,
-@@ -621,6 +624,7 @@ async function applyPermissionSettings(
+@@ -621,6 +628,7 @@ async function applyPermissionSettings(
      permissionScope: params.permissionScope,
      additionalWorkspaceWriteRoots: writeRoots,
      sandboxEnabled,
@@ -24,7 +163,7 @@ index ebc1c65..14f7a4f 100644
    };
    const rebuilt = buildSessionOptions(
      {
-@@ -630,8 +634,18 @@ async function applyPermissionSettings(
+@@ -630,8 +638,18 @@ async function applyPermissionSettings(
      },
      attachment.sessionOptions.env ?? {},
    );
@@ -43,7 +182,7 @@ index ebc1c65..14f7a4f 100644
    };
    const permissionSettings = {
      ...(rebuilt.sandbox ? { sandbox: rebuilt.sandbox } : {}),
-@@ -1149,6 +1163,7 @@ function toSessionConstructionConfig(
+@@ -1149,6 +1167,7 @@ function toSessionConstructionConfig(
        permissionScope: params.permissionScope,
        plugins: params.plugins,
        sandboxEnabled: params.sandboxEnabled,
@@ -51,6 +190,113 @@ index ebc1c65..14f7a4f 100644
      },
    };
  }
+@@ -2850,7 +2869,10 @@ async function attachThreadSession(
+   }
+ 
+   sendThreadIdentity(params.threadId, providerThreadId);
+-  sendSessionReset(params.threadId, origin === "resume" ? "kept" : "replaced");
++  sendSessionReset(
++    params.threadId,
++    origin === "resume" && resumeProviderSession ? "kept" : "replaced",
++  );
+   sendResult(id, { providerThreadId, sessionRestorable: true });
+ }
+ 
+@@ -2915,10 +2937,11 @@ async function handleThreadResume(
+     return;
+   }
+ 
+-  const forkBoundary =
++  const resumeState =
+     existing?.providerThreadId === requestedProviderThreadId
+-      ? existing.forkBoundary
+-      : await readSessionForkBoundary(params, requestedProviderThreadId);
++      ? { forkBoundary: existing.forkBoundary }
++      : await readSessionResumeState(params, requestedProviderThreadId);
++  const forkBoundary = resumeState?.forkBoundary ?? null;
+   const replaced = threadAttachments.get(threadId);
+   if (replaced) {
+     const replacedSession = replaced.residentSession;
+@@ -2938,9 +2961,27 @@ async function handleThreadResume(
+     });
+   }
+ 
++  const transcriptMissing = resumeState === null;
++  if (transcriptMissing) {
++    // Claude Code deleted the transcript: start a new Claude session under the
++    // same id instead of failing every turn on a resume it cannot do
++    send({
++      jsonrpc: "2.0",
++      method: BRIDGE_NOTIFICATION_METHODS.sessionReplaced,
++      params: {
++        threadId,
++        providerThreadId: requestedProviderThreadId,
++        reason:
++          "Claude Code no longer has this thread's conversation (it deletes sessions older than cleanupPeriodDays), so a new Claude session was started without the earlier context.",
++        contextLost: true,
++        showRuntimeNote: true,
++      },
++    });
++  }
+   const resumeProviderSession =
+-    existing?.providerThreadId !== requestedProviderThreadId ||
+-    existing.canResumeProviderSession;
++    !transcriptMissing &&
++    (existing?.providerThreadId !== requestedProviderThreadId ||
++      existing.canResumeProviderSession);
+   await attachThreadSession(
+     id,
+     params,
+@@ -2949,8 +2990,14 @@ async function handleThreadResume(
+     forkBoundary,
+     resumeProviderSession,
+   );
++  const attached = threadAttachments.get(threadId);
++  if (transcriptMissing && attached) {
++    attached.lostContextHintPending = true;
++  }
+ }
+ 
++const LOST_CONTEXT_HINT =
++  "[Note from bb: Claude Code deleted this thread's earlier session transcript, so this is a new session without the earlier conversation. If you need it, read it with `bb thread log --self --all`.]";
+ function readSessionForkBoundary(
+   params: SessionConstructionParams,
+   providerThreadId: string,
+@@ -2964,6 +3011,19 @@ function readSessionForkBoundary(
+   );
+ }
+ 
++function readSessionResumeState(
++  params: SessionConstructionParams,
++  providerThreadId: string,
++): Promise<{ forkBoundary: string | null } | null> {
++  return readClaudeResumeState(
++    claudeConfigDirectory(
++      buildSessionEnv(readConfigEnvOverrides(params.config)),
++      params.cwd,
++    ),
++    providerThreadId,
++  );
++}
++
+ async function handleThreadFork(
+   id: string | number,
+   params: ThreadForkParams,
+@@ -3103,11 +3163,13 @@ async function runTurnInput(
+ 
+   try {
+     await threadSession.session.waitForInitialization();
++    const lostContextHint = threadSession.attachment.lostContextHintPending;
+     const promptId = await pushPromptInput(
+       threadSession,
+-      promptText,
++      lostContextHint ? `${LOST_CONTEXT_HINT}\n\n${promptText}` : promptText,
+       params.permissionEscalation,
+     );
++    threadSession.attachment.lostContextHintPending = false;
+     emitCanonicalTurnInputAccepted(
+       threadSession,
+       acceptance,
 diff --git a/vendor/provider-claude-code/src/bridge/commands.ts b/vendor/provider-claude-code/src/bridge/commands.ts
 index e645cc3..355eaa9 100644
 --- a/vendor/provider-claude-code/src/bridge/commands.ts
@@ -71,6 +317,70 @@ index e645cc3..355eaa9 100644
    fullAccessApprovalsEnabled: z.boolean().optional(),
    commandDescriptionsEnabled: z.boolean().optional(),
    memoryEnabled: z.boolean().optional(),
+diff --git a/vendor/provider-claude-code/src/bridge/session-fork.test.ts b/vendor/provider-claude-code/src/bridge/session-fork.test.ts
+index 079df24..2a5d03e 100644
+--- a/vendor/provider-claude-code/src/bridge/session-fork.test.ts
++++ b/vendor/provider-claude-code/src/bridge/session-fork.test.ts
+@@ -19,6 +19,7 @@ import {
+   claudeConfigDirectory,
+   forkClaudeSession,
+   readClaudeForkBoundary,
++  readClaudeResumeState,
+ } from "./session-fork.js";
+ 
+ const execFileAsync = promisify(execFile);
+@@ -171,6 +172,22 @@ describe("readClaudeForkBoundary", () => {
+     ).resolves.toBeNull();
+   });
+ 
++  it("tells a transcript Claude Code still has from one it deleted", async () => {
++    const sessionId = randomUUID();
++    const { configDirectory } = writeTranscript({
++      sessionId,
++      texts: ["schedule a job", "scheduled"],
++      timestamps: ["2026-10-26T00:00:00.000Z", "2026-10-26T00:00:01.000Z"],
++    });
++
++    await expect(
++      readClaudeResumeState(configDirectory, sessionId),
++    ).resolves.toEqual({ forkBoundary: null });
++    await expect(
++      readClaudeResumeState(configDirectory, randomUUID()),
++    ).resolves.toBeNull();
++  });
++
+   it("returns the fork time of a forked session, not the time of its own later messages", async () => {
+     const sourceSessionId = randomUUID();
+     const { configDirectory, transcriptDir } = writeTranscript({
+diff --git a/vendor/provider-claude-code/src/bridge/session-fork.ts b/vendor/provider-claude-code/src/bridge/session-fork.ts
+index 67605f0..d9dd1dd 100644
+--- a/vendor/provider-claude-code/src/bridge/session-fork.ts
++++ b/vendor/provider-claude-code/src/bridge/session-fork.ts
+@@ -147,6 +147,24 @@ export async function readClaudeForkBoundary(
+   return found?.boundary ?? null;
+ }
+ 
++// null when Claude Code no longer has the transcript: it deletes transcripts
++// older than cleanupPeriodDays (30 by default), and resuming one then fails
++// with "No conversation found with session ID".
++export async function readClaudeResumeState(
++  configDirectory: string,
++  sessionId: string,
++): Promise<{ forkBoundary: string | null } | null> {
++  return firstProjectWithSession(
++    join(configDirectory, "projects"),
++    sessionId,
++    async (transcript) => ({
++      forkBoundary: await readForkBoundary(
++        transcript.readLines({ highWaterMark: TRANSCRIPT_READ_CHUNK_BYTES }),
++      ),
++    }),
++  );
++}
++
+ async function firstProjectWithSession<T>(
+   projectsDirectory: string,
+   sessionId: string,
 diff --git a/vendor/provider-claude-code/src/bridge/session-options.ts b/vendor/provider-claude-code/src/bridge/session-options.ts
 index da8dcbc..9f69f99 100644
 --- a/vendor/provider-claude-code/src/bridge/session-options.ts

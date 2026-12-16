@@ -26,7 +26,8 @@ The **Copilot usage** page: copilot-api's token usage dashboard inside bb.
   bb's built-in Claude Code provider (`plugins/provider-claude-code` in
   [get-bb/bb](https://github.com/get-bb/bb), MIT), copied at a bb
   release; `vendor/UPSTREAM` names the tag and commit. Its only local edits
-  are in `patches/provider-claude-code.patch` (Prompt on sandbox escape),
+  are in `patches/provider-claude-code.patch` (Prompt on sandbox escape,
+  resuming a deleted session),
   which `scripts/sync-upstream.sh` re-applies on every sync. bb maintains that
   plugin as forkable, so this plugin uses only public packages and a bb
   update can't break it. `server.ts` runs the upstream plugin with a wrapped
@@ -79,6 +80,14 @@ The **Copilot usage** page: copilot-api's token usage dashboard inside bb.
   and Claude restarts. Plumbed through `vendor/provider-claude-code`
   (`session-params.ts`, `bridge/commands.ts`, `bridge/session-options.ts`,
   `bridge/bridge.ts`) by `patches/provider-claude-code.patch`.
+- **Resuming a deleted session.** Claude Code deletes session transcripts
+  older than `cleanupPeriodDays` (30 by default), and resuming one failed
+  every turn with "No conversation found with session ID". When the
+  transcript is gone, the bridge starts a new Claude session under the same
+  id, bb notes that the earlier context was lost, and the first prompt tells
+  Claude it can read the conversation with `bb thread log --self --all`.
+  In `bridge/bridge.ts` and `bridge/session-fork.ts`, by
+  `patches/provider-claude-code.patch`.
 - **Plan mode** and the rest of Claude Code's bb features come from the
   vendored declaration and bridge.
 - **Icon.** The Claude mark and the GitHub Copilot glyph at equal size on a

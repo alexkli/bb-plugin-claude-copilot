@@ -77,6 +77,7 @@ import {
   claudeConfigDirectory,
   forkClaudeSession,
   readClaudeForkBoundary,
+  readClaudeResumeState,
 } from "./session-fork.js";
 import {
   createClaudeCodeBridgeModelListMemo,
@@ -312,6 +313,9 @@ interface ThreadAttachment {
   liveSettings: ClaudeLiveSessionSettings;
   approvedPlanPermissionMode: ClaudePermissionMode;
   forkBoundary: string | null;
+  // set when Claude Code deleted the transcript this thread resumed: the next
+  // prompt tells Claude where to read the earlier conversation
+  lostContextHintPending?: boolean;
   providerThreadId?: string;
   publishedProviderCommands: string | null;
   mcpServersNeedingSignIn: Set<string>;
@@ -2865,7 +2869,10 @@ async function attachThreadSession(
   }
 
   sendThreadIdentity(params.threadId, providerThreadId);
-  sendSessionReset(params.threadId, origin === "resume" ? "kept" : "replaced");
+  sendSessionReset(
+    params.threadId,
+    origin === "resume" && resumeProviderSession ? "kept" : "replaced",
+  );
   sendResult(id, { providerThreadId, sessionRestorable: true });
 }
 
@@ -2930,10 +2937,11 @@ async function handleThreadResume(
     return;
   }
 
-  const forkBoundary =
+  const resumeState =
     existing?.providerThreadId === requestedProviderThreadId
-      ? existing.forkBoundary
-      : await readSessionForkBoundary(params, requestedProviderThreadId);
+      ? { forkBoundary: existing.forkBoundary }
+      : await readSessionResumeState(params, requestedProviderThreadId);
+  const forkBoundary = resumeState?.forkBoundary ?? null;
   const replaced = threadAttachments.get(threadId);
   if (replaced) {
     const replacedSession = replaced.residentSession;
@@ -2953,9 +2961,27 @@ async function handleThreadResume(
     });
   }
 
+  const transcriptMissing = resumeState === null;
+  if (transcriptMissing) {
+    // Claude Code deleted the transcript: start a new Claude session under the
+    // same id instead of failing every turn on a resume it cannot do
+    send({
+      jsonrpc: "2.0",
+      method: BRIDGE_NOTIFICATION_METHODS.sessionReplaced,
+      params: {
+        threadId,
+        providerThreadId: requestedProviderThreadId,
+        reason:
+          "Claude Code no longer has this thread's conversation (it deletes sessions older than cleanupPeriodDays), so a new Claude session was started without the earlier context.",
+        contextLost: true,
+        showRuntimeNote: true,
+      },
+    });
+  }
   const resumeProviderSession =
-    existing?.providerThreadId !== requestedProviderThreadId ||
-    existing.canResumeProviderSession;
+    !transcriptMissing &&
+    (existing?.providerThreadId !== requestedProviderThreadId ||
+      existing.canResumeProviderSession);
   await attachThreadSession(
     id,
     params,
@@ -2964,13 +2990,32 @@ async function handleThreadResume(
     forkBoundary,
     resumeProviderSession,
   );
+  const attached = threadAttachments.get(threadId);
+  if (transcriptMissing && attached) {
+    attached.lostContextHintPending = true;
+  }
 }
 
+const LOST_CONTEXT_HINT =
+  "[Note from bb: Claude Code deleted this thread's earlier session transcript, so this is a new session without the earlier conversation. If you need it, read it with `bb thread log --self --all`.]";
 function readSessionForkBoundary(
   params: SessionConstructionParams,
   providerThreadId: string,
 ): Promise<string | null> {
   return readClaudeForkBoundary(
+    claudeConfigDirectory(
+      buildSessionEnv(readConfigEnvOverrides(params.config)),
+      params.cwd,
+    ),
+    providerThreadId,
+  );
+}
+
+function readSessionResumeState(
+  params: SessionConstructionParams,
+  providerThreadId: string,
+): Promise<{ forkBoundary: string | null } | null> {
+  return readClaudeResumeState(
     claudeConfigDirectory(
       buildSessionEnv(readConfigEnvOverrides(params.config)),
       params.cwd,
@@ -3118,11 +3163,13 @@ async function runTurnInput(
 
   try {
     await threadSession.session.waitForInitialization();
+    const lostContextHint = threadSession.attachment.lostContextHintPending;
     const promptId = await pushPromptInput(
       threadSession,
-      promptText,
+      lostContextHint ? `${LOST_CONTEXT_HINT}\n\n${promptText}` : promptText,
       params.permissionEscalation,
     );
+    threadSession.attachment.lostContextHintPending = false;
     emitCanonicalTurnInputAccepted(
       threadSession,
       acceptance,

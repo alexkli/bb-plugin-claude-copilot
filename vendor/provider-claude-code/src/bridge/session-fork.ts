@@ -147,6 +147,24 @@ export async function readClaudeForkBoundary(
   return found?.boundary ?? null;
 }
 
+// null when Claude Code no longer has the transcript: it deletes transcripts
+// older than cleanupPeriodDays (30 by default), and resuming one then fails
+// with "No conversation found with session ID".
+export async function readClaudeResumeState(
+  configDirectory: string,
+  sessionId: string,
+): Promise<{ forkBoundary: string | null } | null> {
+  return firstProjectWithSession(
+    join(configDirectory, "projects"),
+    sessionId,
+    async (transcript) => ({
+      forkBoundary: await readForkBoundary(
+        transcript.readLines({ highWaterMark: TRANSCRIPT_READ_CHUNK_BYTES }),
+      ),
+    }),
+  );
+}
+
 async function firstProjectWithSession<T>(
   projectsDirectory: string,
   sessionId: string,

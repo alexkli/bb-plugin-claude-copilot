@@ -50,6 +50,26 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
   tool: vi.fn((_name, _desc, _schema, handler) => handler),
 }));
 
+// thread/resume checks that Claude Code still has the transcript; these tests
+// resume ids without one on disk, so it counts as present unless the test adds
+// the id to missingTranscripts.
+const { missingTranscripts } = vi.hoisted(() => ({
+  missingTranscripts: new Set<string>(),
+}));
+
+vi.mock("../session-fork.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../session-fork.js")>();
+  return {
+    ...actual,
+    readClaudeResumeState: async (configDirectory: string, sessionId: string) =>
+      missingTranscripts.has(sessionId)
+        ? null
+        : ((await actual.readClaudeResumeState(configDirectory, sessionId)) ?? {
+            forkBoundary: null,
+          }),
+  };
+});
+
 import { handleLine } from "../bridge.js";
 import { buildSessionOptions } from "../session-options.js";
 import {
@@ -6722,6 +6742,89 @@ describe("bridge", () => {
       queries[0]?.finish();
       await bridge.waitForResponse(3);
     } finally {
+      bridge.restore();
+    }
+  });
+
+  it("starts a new Claude session when Claude Code deleted the transcript to resume", async () => {
+    const bridge = createBridgeJsonRpcTestHarness(handleLine);
+    queryMock.mockImplementation(() => createControlledClaudeQuery());
+    const threadId = "thread-deleted-transcript";
+    const providerThreadId = "deleted-provider-thread";
+    missingTranscripts.add(providerThreadId);
+
+    try {
+      bridge.sendRequest(1, "thread/resume", {
+        threadId,
+        cwd: "/tmp/worktree",
+        instructionMode: "append",
+        providerThreadId,
+        options: {
+          permissionMode: "accept-edits",
+          permissionScope: "workspace",
+          approvalReviewer: "user",
+          permissionEscalation: "ask",
+          instructions: "test",
+          providerOptions: { workflowsEnabled: false },
+        },
+      });
+      const resumeResponse = await bridge.waitForResponse(1);
+
+      expect(getProviderThreadIdFromResult(resumeResponse)).toBe(
+        providerThreadId,
+      );
+      const options = getLatestQueryOptions();
+      expect(options).not.toHaveProperty("resume");
+      expect(options).toMatchObject({ sessionId: providerThreadId });
+      expect(
+        bridge.messages.find(
+          (message) => message.method === "session/replaced",
+        ),
+      ).toMatchObject({
+        params: {
+          threadId,
+          providerThreadId,
+          contextLost: true,
+          showRuntimeNote: true,
+        },
+      });
+
+      const call = getLatestQueryCall();
+      bridge.sendRequest(
+        2,
+        "turn/start",
+        canonicalTurnParams({
+          threadId,
+          providerThreadId,
+          input: [{ type: "text", text: "Reply READY", mentions: [] }],
+        }),
+      );
+      const firstPrompt = await readNextPromptText(call);
+      expect(firstPrompt).toContain("bb thread log --self --all");
+      expect(firstPrompt).toMatch(/\n\nReply READY$/);
+      await bridge.waitForResponse(2);
+
+      bridge.sendRequest(
+        3,
+        "turn/start",
+        canonicalTurnParams({
+          threadId,
+          providerThreadId,
+          input: [{ type: "text", text: "And again", mentions: [] }],
+        }),
+      );
+      expect(await readNextPromptText(call)).toBe("And again");
+      await bridge.waitForResponse(3);
+
+      bridge.sendRequest(4, "thread/stop", {
+        threadId,
+        providerThreadId,
+        intent: "interrupt",
+        activeTurnId: null,
+      });
+      await bridge.waitForResponse(4);
+    } finally {
+      missingTranscripts.delete(providerThreadId);
       bridge.restore();
     }
   });

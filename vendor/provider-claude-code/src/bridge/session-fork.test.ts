@@ -19,6 +19,7 @@ import {
   claudeConfigDirectory,
   forkClaudeSession,
   readClaudeForkBoundary,
+  readClaudeResumeState,
 } from "./session-fork.js";
 
 const execFileAsync = promisify(execFile);
@@ -168,6 +169,22 @@ describe("readClaudeForkBoundary", () => {
     ).resolves.toBeNull();
     await expect(
       readClaudeForkBoundary(configDirectory, randomUUID()),
+    ).resolves.toBeNull();
+  });
+
+  it("tells a transcript Claude Code still has from one it deleted", async () => {
+    const sessionId = randomUUID();
+    const { configDirectory } = writeTranscript({
+      sessionId,
+      texts: ["schedule a job", "scheduled"],
+      timestamps: ["2026-10-26T00:00:00.000Z", "2026-10-26T00:00:01.000Z"],
+    });
+
+    await expect(
+      readClaudeResumeState(configDirectory, sessionId),
+    ).resolves.toEqual({ forkBoundary: null });
+    await expect(
+      readClaudeResumeState(configDirectory, randomUUID()),
     ).resolves.toBeNull();
   });
 
